@@ -1,0 +1,563 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Ilha Aventura</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body {
+    background:#0a0a1a;
+    display:flex; flex-direction:column;
+    align-items:center; justify-content:center;
+    height:100vh; overflow:hidden;
+    font-family:'Press Start 2P',monospace;
+  }
+  #ui {
+    display:flex; gap:40px; margin-bottom:10px;
+    color:#fff; font-size:10px; text-shadow:2px 2px #000;
+  }
+  #ui span { color:#ffd700; }
+  canvas {
+    border:4px solid #ffd700;
+    box-shadow:0 0 30px #ffd70066, 0 0 60px #ff6b0033;
+    display:block;
+  }
+  #controls {
+    margin-top:8px; color:#888; font-size:7px; text-align:center; line-height:2;
+  }
+  #overlay {
+    position:absolute;
+    display:flex; flex-direction:column;
+    align-items:center; justify-content:center; gap:14px;
+    color:#fff; text-align:center;
+    background:rgba(0,0,0,.82);
+    width:800px; height:480px;
+    font-family:'Press Start 2P',monospace;
+    z-index:10;
+  }
+  #overlay h1  { font-size:22px; color:#ffd700; text-shadow:3px 3px #f60; }
+  #overlay p   { font-size:9px; color:#ccc; line-height:2.2; }
+  #overlay .score-big { font-size:18px; color:#ffd700; }
+  #overlay .btn {
+    margin-top:8px; padding:12px 28px;
+    background:#ffd700; color:#000;
+    font-family:'Press Start 2P',monospace; font-size:11px;
+    border:none; cursor:pointer;
+    box-shadow:4px 4px #000; transition:transform .1s;
+  }
+  #overlay .btn:hover  { transform:translate(-2px,-2px); box-shadow:6px 6px #000; }
+  #overlay .btn:active { transform:translate(2px,2px);   box-shadow:2px 2px #000; }
+</style>
+</head>
+<body>
+
+<div id="ui">
+  <div>VIDAS: <span id="livesDisplay">3</span></div>
+  <div>PONTOS: <span id="scoreDisplay">0</span></div>
+  <div>NÍVEL: <span id="levelDisplay">1</span></div>
+</div>
+
+<div style="position:relative">
+  <canvas id="game" width="800" height="480"></canvas>
+  <div id="overlay">
+    <h1>🏝️ ILHA AVENTURA</h1>
+    <p>Explore a ilha e derrote os monstros<br>saltando em cima deles!</p>
+    <p>← → Mover &nbsp;|&nbsp; ESPAÇO / ↑ Pular</p>
+    <button class="btn" onclick="startGame()">▶ JOGAR</button>
+  </div>
+</div>
+
+<div id="controls">← → MOVER &nbsp;|&nbsp; ESPAÇO / ↑ PULAR &nbsp;|&nbsp; PULE EM CIMA DOS MONSTROS PARA DERROTÁ-LOS</div>
+
+<script>
+const canvas  = document.getElementById('game');
+const ctx     = canvas.getContext('2d');
+const overlay = document.getElementById('overlay');
+
+// ── Constants ────────────────────────────────────────────────────────────
+const W = 800, H = 480;
+const GRAVITY   = 0.55;
+const JUMP      = -13;
+const SPEED     = 4;
+
+// ── State ─────────────────────────────────────────────────────────────────
+let keys = {}, score = 0, lives = 3, level = 1;
+let gameRunning = false, gameStarted = false;
+let tick = 0;
+let particles = [];
+let clouds = [
+  {x:60,  y:38, s:1.0},
+  {x:280, y:22, s:0.8},
+  {x:520, y:44, s:1.1},
+  {x:710, y:28, s:0.9},
+];
+
+// ── Player ────────────────────────────────────────────────────────────────
+let P = {};
+function resetPlayer() {
+  P = { x:80, y:370, w:28, h:38, vx:0, vy:0, onGround:false,
+        facing:1, animT:0, invincible:0 };
+}
+
+// ── Level builder ─────────────────────────────────────────────────────────
+let platforms=[], huts=[], monsters=[];
+
+function buildLevel(lvl) {
+  // One continuous ground bar + floating platforms
+  platforms = [
+    // Full ground — no gaps!
+    {x:0,   y:430, w:800, h:50, type:'ground'},
+    // Mid row
+    {x:50,  y:355, w:110, h:16, type:'plat'},
+    {x:230, y:340, w:90,  h:16, type:'plat'},
+    {x:380, y:325, w:110, h:16, type:'plat'},
+    {x:550, y:345, w:100, h:16, type:'plat'},
+    {x:680, y:330, w:100, h:16, type:'plat'},
+    // High row
+    {x:130, y:260, w:90,  h:16, type:'plat'},
+    {x:300, y:245, w:110, h:16, type:'plat'},
+    {x:470, y:255, w:90,  h:16, type:'plat'},
+    {x:640, y:245, w:100, h:16, type:'plat'},
+    // Top
+    {x:200, y:170, w:130, h:16, type:'plat'},
+    {x:420, y:158, w:110, h:16, type:'plat'},
+  ];
+
+  huts = [
+    {x:30,  y:392, w:58, h:38},
+    {x:712, y:392, w:58, h:38},
+  ];
+
+  const spawnDefs = [
+    {x:120, y:412},{x:300, y:412},{x:500, y:412},{x:680, y:412},
+    {x:80,  y:326},{x:270, y:316},{x:440, y:300},{x:600, y:318},
+    {x:160, y:232},{x:340, y:218},{x:500, y:228},{x:680, y:218},
+  ];
+  const count = Math.min(3 + (lvl-1)*2, spawnDefs.length);
+  monsters = [];
+  for (let i=0; i<count; i++) {
+    const spd = (1.0 + lvl*0.25) * (i%2===0?1:-1);
+    monsters.push({
+      x:spawnDefs[i].x, y:spawnDefs[i].y-32,
+      w:30, h:32, vx:spd, vy:0,
+      onGround:false, alive:true,
+      animT:0, type:i%3
+    });
+  }
+}
+
+// ── AABB collision helper ─────────────────────────────────────────────────
+function overlaps(a,b) {
+  return a.x < b.x+b.w && a.x+a.w > b.x &&
+         a.y < b.y+b.h && a.y+a.h > b.y;
+}
+
+// Resolve entity vs platforms; returns whether on ground
+function resolvePlatforms(e) {
+  let onGround = false;
+  for (const p of platforms) {
+    if (!overlaps(e,p)) continue;
+    const ox = Math.min(e.x+e.w, p.x+p.w) - Math.max(e.x, p.x);
+    const oy = Math.min(e.y+e.h, p.y+p.h) - Math.max(e.y, p.y);
+    if (oy <= ox) {
+      // Vertical resolution
+      if (e.vy >= 0 && e.y+e.h-e.vy <= p.y+2) {
+        e.y = p.y - e.h;
+        e.vy = 0;
+        onGround = true;
+      } else if (e.vy < 0) {
+        e.y = p.y + p.h;
+        e.vy = 0;
+      }
+    } else {
+      // Horizontal resolution
+      e.x += e.x+e.w/2 < p.x+p.w/2 ? -ox : ox;
+      e.vx = 0;
+    }
+  }
+  return onGround;
+}
+
+// ── Update ────────────────────────────────────────────────────────────────
+function update() {
+  tick++;
+
+  // Player input
+  P.vx = 0;
+  if (keys['ArrowLeft']  || keys['a']) { P.vx = -SPEED; P.facing = -1; }
+  if (keys['ArrowRight'] || keys['d']) { P.vx =  SPEED; P.facing =  1; }
+  if ((keys['ArrowUp']||keys[' ']||keys['w']) && P.onGround) {
+    P.vy = JUMP; P.onGround = false;
+  }
+
+  // Apply gravity & move
+  P.vy += GRAVITY;
+  P.x  += P.vx;
+  P.y  += P.vy;
+
+  P.onGround = resolvePlatforms(P);
+
+  // Horizontal bounds
+  if (P.x < 0)       { P.x = 0;       P.vx = 0; }
+  if (P.x+P.w > W)   { P.x = W-P.w;   P.vx = 0; }
+
+  // Fell off screen
+  if (P.y > H+40) { loseLife(); return; }
+
+  if (P.invincible > 0) P.invincible--;
+  P.animT++;
+
+  // Monsters
+  for (const m of monsters) {
+    if (!m.alive) continue;
+    m.vy += GRAVITY;
+    m.x  += m.vx;
+    m.y  += m.vy;
+    m.animT++;
+
+    const mg = resolvePlatforms(m);
+    m.onGround = mg;
+
+    if (m.x < 0)      { m.x = 0;      m.vx = Math.abs(m.vx); }
+    if (m.x+m.w > W)  { m.x = W-m.w;  m.vx = -Math.abs(m.vx); }
+    if (m.y > H+40)   { m.alive = false; continue; }
+
+    // Player vs Monster
+    if (P.invincible === 0 && overlaps(P, m)) {
+      // Stomp: player falling, feet above monster centre
+      if (P.vy > 1 && P.y+P.h < m.y+m.h*0.6) {
+        m.alive = false;
+        P.vy = -10;
+        score += 100 * level;
+        spawnParticles(m.x+m.w/2, m.y+m.h/2, ['#f66','#f96','#6ef'][m.type], 10);
+      } else {
+        loseLife();
+        return;
+      }
+    }
+  }
+
+  // Particles
+  particles.forEach(p => { p.x+=p.vx; p.y+=p.vy; p.vy+=0.18; p.life--; });
+  particles = particles.filter(p=>p.life>0);
+
+  // Clouds drift
+  clouds.forEach(c=>{ c.x -= 0.25*c.s; if(c.x<-130) c.x=870; });
+
+  // Level clear
+  if (monsters.length > 0 && monsters.every(m=>!m.alive)) {
+    score += 500*(level+1);
+    level++;
+    buildLevel(level);
+    resetPlayer();
+    particles=[];
+  }
+
+  updateHUD();
+}
+
+function loseLife() {
+  lives--;
+  updateHUD();
+  if (lives<=0) { endGame(); return; }
+  resetPlayer();
+  P.invincible = 100;
+}
+
+function updateHUD() {
+  document.getElementById('livesDisplay').textContent  = lives;
+  document.getElementById('scoreDisplay').textContent  = score;
+  document.getElementById('levelDisplay').textContent  = level;
+}
+
+// ── Particles ────────────────────────────────────────────────────────────
+function spawnParticles(x,y,color,n) {
+  for (let i=0;i<n;i++) {
+    const a = (Math.PI*2/n)*i;
+    particles.push({ x,y,
+      vx:Math.cos(a)*(2+Math.random()*3),
+      vy:Math.sin(a)*(2+Math.random()*3)-2,
+      life:40, maxLife:40, color, size:3+Math.random()*4 });
+  }
+}
+
+// ── Draw ──────────────────────────────────────────────────────────────────
+function drawSky() {
+  const g = ctx.createLinearGradient(0,0,0,430);
+  g.addColorStop(0,   '#1565a8');
+  g.addColorStop(0.6, '#29b6d8');
+  g.addColorStop(1,   '#7ee8fa');
+  ctx.fillStyle = g;
+  ctx.fillRect(0,0,W,H);
+
+  // Sun
+  ctx.save();
+  ctx.shadowColor='#ffe066'; ctx.shadowBlur=50;
+  ctx.fillStyle='#ffe87a';
+  ctx.beginPath(); ctx.arc(720,65,36,0,Math.PI*2); ctx.fill();
+  ctx.restore();
+  // Rays
+  ctx.save();
+  ctx.strokeStyle='#ffe06650'; ctx.lineWidth=2;
+  for(let i=0;i<8;i++){
+    const a=(tick*0.4+i*45)*Math.PI/180;
+    ctx.beginPath();
+    ctx.moveTo(720+Math.cos(a)*42,65+Math.sin(a)*42);
+    ctx.lineTo(720+Math.cos(a)*60,65+Math.sin(a)*60);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawClouds() {
+  clouds.forEach(c=>{
+    ctx.save();
+    ctx.globalAlpha=0.88;
+    ctx.fillStyle='#fff';
+    ctx.translate(c.x,c.y);
+    ctx.scale(c.s,c.s);
+    ctx.beginPath();
+    ctx.arc(0,0,18,0,Math.PI*2);
+    ctx.arc(22,-6,23,0,Math.PI*2);
+    ctx.arc(46,0,16,0,Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+  });
+}
+
+function drawSea() {
+  const g = ctx.createLinearGradient(0,378,0,H);
+  g.addColorStop(0,'#1488cc'); g.addColorStop(1,'#0a5080');
+  ctx.fillStyle=g; ctx.fillRect(0,378,W,H-378);
+  ctx.strokeStyle='#5af0ff55'; ctx.lineWidth=1.5;
+  for(let w=0;w<4;w++){
+    ctx.beginPath();
+    const off = (tick*1.1+w*55)%W;
+    for(let x=0;x<=W;x+=8){
+      const y = 388+w*12+Math.sin((x+off)*0.045)*3.5;
+      x===0 ? ctx.moveTo(x,y) : ctx.lineTo(x,y);
+    }
+    ctx.stroke();
+  }
+}
+
+function drawPlatform(p) {
+  if (p.type==='ground') {
+    const g=ctx.createLinearGradient(p.x,p.y,p.x,p.y+p.h);
+    g.addColorStop(0,'#d4a845'); g.addColorStop(0.25,'#b0821e'); g.addColorStop(1,'#7a5000');
+    ctx.fillStyle=g; ctx.fillRect(p.x,p.y,p.w,p.h);
+    ctx.fillStyle='#4caf50'; ctx.fillRect(p.x,p.y,p.w,5);
+    ctx.fillStyle='#5ec45e';
+    for(let gx=p.x+5;gx<p.x+p.w;gx+=10) ctx.fillRect(gx,p.y,3,3);
+  } else {
+    ctx.fillStyle='#7b4e10'; ctx.fillRect(p.x,p.y,p.w,p.h);
+    ctx.fillStyle='#9a6418'; ctx.fillRect(p.x,p.y,p.w,5);
+    ctx.fillStyle='#5c3a0a';
+    for(let gx=p.x+16;gx<p.x+p.w;gx+=16) ctx.fillRect(gx,p.y,2,p.h);
+    ctx.fillStyle='#c9902a';
+    ctx.fillRect(p.x,p.y-3,7,7); ctx.fillRect(p.x+p.w-7,p.y-3,7,7);
+  }
+}
+
+function drawHut(h) {
+  ctx.fillStyle='#c47820'; ctx.fillRect(h.x,h.y,h.w,h.h);
+  ctx.fillStyle='#3a2000'; ctx.fillRect(h.x+h.w/2-7,h.y+h.h-18,14,18);
+  ctx.fillStyle='#ffdd44'; ctx.fillRect(h.x+6,h.y+7,11,10);
+  ctx.strokeStyle='#7b4a10'; ctx.lineWidth=2; ctx.strokeRect(h.x+6,h.y+7,11,10);
+  ctx.fillStyle='#5e3a08';
+  ctx.beginPath(); ctx.moveTo(h.x-6,h.y); ctx.lineTo(h.x+h.w/2,h.y-28); ctx.lineTo(h.x+h.w+6,h.y); ctx.closePath(); ctx.fill();
+  ctx.fillStyle='#7a5012';
+  for(let i=0;i<5;i++) ctx.fillRect(h.x-6+i*13,h.y-3,8,5);
+}
+
+function drawPalmTree(bx,by) {
+  ctx.fillStyle='#8b6914';
+  for(let i=0;i<6;i++) ctx.fillRect(bx+Math.sin(i)*2,by-i*9,8,9);
+  const sway = Math.sin(tick*0.035)*6;
+  const angles = [0,45,90,140,200,260,315];
+  angles.forEach(a=>{
+    const rad=(a+sway)*Math.PI/180;
+    ctx.save();
+    ctx.translate(bx+4,by-54);
+    ctx.rotate(rad);
+    ctx.fillStyle='#2d7a30';
+    ctx.fillRect(0,-3,28,6);
+    ctx.fillStyle='#3a9c3e';
+    ctx.fillRect(0,-2,18,4);
+    ctx.restore();
+  });
+  ctx.fillStyle='#7a4010';
+  ctx.beginPath(); ctx.arc(bx+4+sway*0.3,by-52,5,0,Math.PI*2); ctx.fill();
+}
+
+function drawPlayer() {
+  if (P.invincible>0 && Math.floor(P.invincible/5)%2===0) return;
+  const x=Math.floor(P.x), y=Math.floor(P.y), f=P.facing;
+  ctx.save();
+  ctx.translate(x+P.w/2, y+P.h/2);
+  ctx.scale(f,1);
+
+  // Legs
+  const legSwing = P.onGround ? Math.sin(P.animT*0.28)*5 : 0;
+  ctx.fillStyle='#c06820';
+  ctx.fillRect(-8, 14, 7, 12+legSwing);
+  ctx.fillRect( 1, 14, 7, 12-legSwing);
+  ctx.fillStyle='#4a2000';
+  ctx.fillRect(-9, 26+legSwing, 8, 5);
+  ctx.fillRect( 1, 26-legSwing, 8, 5);
+
+  // Body / shirt
+  ctx.fillStyle='#2980d9'; ctx.fillRect(-10,-4,20,20);
+
+  // Arms
+  const armSwing = P.onGround ? Math.sin(P.animT*0.28)*6 : -5;
+  ctx.fillStyle='#e8a040';
+  ctx.fillRect(-16,-2+armSwing, 6,13);
+  ctx.fillRect( 10,-2-armSwing, 6,13);
+
+  // Head
+  ctx.fillStyle='#f0bf60'; ctx.fillRect(-9,-22,18,16);
+  // Eyes
+  ctx.fillStyle='#222'; ctx.fillRect(2,-18,3,3);
+  // Mouth smile
+  ctx.fillStyle='#a04020';
+  ctx.fillRect(-3,-14,9,2); ctx.fillRect(-5,-16,2,2); ctx.fillRect(8,-16,2,2);
+
+  // Hat brim + top
+  ctx.fillStyle='#ffe030'; ctx.fillRect(-11,-26,22,5);
+  ctx.fillStyle='#ffc820'; ctx.fillRect(-7,-40,14,16);
+  ctx.fillStyle='#f50'; ctx.fillRect(-7,-29,14,3);
+
+  ctx.restore();
+}
+
+const MC = [
+  {body:'#d63030',eye:'#fff',pup:'#000',hi:'#ff7070'},
+  {body:'#7744bb',eye:'#ffe044',pup:'#330066',hi:'#bb88ff'},
+  {body:'#33aa33',eye:'#ffe044',pup:'#004400',hi:'#77dd77'},
+];
+
+function drawMonster(m) {
+  if (!m.alive) return;
+  const x=Math.floor(m.x), y=Math.floor(m.y);
+  const c=MC[m.type];
+  const bob=Math.sin(tick*0.12+m.x*0.04)*3;
+  ctx.save();
+  ctx.translate(x+m.w/2, y+m.h/2+bob);
+
+  if (m.type===0) { // Crab
+    ctx.fillStyle=c.body;
+    ctx.fillRect(-12,-6,24,14);
+    const cla=Math.sin(tick*0.18)*4;
+    ctx.fillRect(-22,-8+cla,10,8); ctx.fillRect(12,-8-cla,10,8);
+    for(let i=0;i<3;i++){ const la=Math.sin(tick*0.18+i)*3; ctx.fillRect(-8+i*6,8,3,7+la); }
+    ctx.fillStyle=c.eye;
+    ctx.fillRect(-8,-16,6,10); ctx.fillRect(2,-16,6,10);
+    ctx.fillStyle=c.pup;
+    ctx.fillRect(-7,-15,3,3); ctx.fillRect(3,-15,3,3);
+  } else if (m.type===1) { // Ghost
+    ctx.globalAlpha=0.88;
+    ctx.fillStyle=c.body;
+    const wv=Math.sin(tick*0.14);
+    ctx.beginPath();
+    ctx.arc(0,-4,13,Math.PI,0);
+    ctx.lineTo(13,9);
+    ctx.bezierCurveTo(8,15+wv*3,4,11-wv*3,0,15);
+    ctx.bezierCurveTo(-4,11-wv*3,-8,15+wv*3,-13,9);
+    ctx.closePath(); ctx.fill();
+    ctx.globalAlpha=1;
+    ctx.fillStyle=c.eye;
+    ctx.beginPath(); ctx.ellipse(-5,-6,4,5,0,0,Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(5,-6,4,5,0,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle=c.pup;
+    ctx.beginPath(); ctx.arc(-5,-5,2,0,Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(5,-5,2,0,Math.PI*2);  ctx.fill();
+  } else { // Slime
+    const sq=1+Math.sin(tick*0.14)*0.1;
+    ctx.fillStyle=c.body;
+    ctx.save(); ctx.scale(1/sq,sq);
+    ctx.beginPath(); ctx.arc(0,0,13,0,Math.PI*2); ctx.fill();
+    ctx.restore();
+    ctx.fillStyle=c.hi;
+    ctx.beginPath(); ctx.arc(-4,-5,4,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle=c.eye;
+    ctx.fillRect(-7,-3,5,5); ctx.fillRect(2,-3,5,5);
+    ctx.fillStyle=c.pup;
+    ctx.fillRect(-6,-2,3,3); ctx.fillRect(3,-2,3,3);
+    ctx.fillStyle='#005500';
+    ctx.fillRect(-5,5,10,3);
+    ctx.fillStyle=c.hi;
+    for(let t=0;t<3;t++) ctx.fillRect(-3+t*4,5,2,3);
+  }
+  ctx.restore();
+}
+
+function drawParticles() {
+  particles.forEach(p=>{
+    ctx.globalAlpha=p.life/p.maxLife;
+    ctx.fillStyle=p.color;
+    ctx.fillRect(p.x-p.size/2,p.y-p.size/2,p.size,p.size);
+  });
+  ctx.globalAlpha=1;
+}
+
+function draw() {
+  ctx.clearRect(0,0,W,H);
+  drawSky();
+  drawClouds();
+  drawSea();
+  drawPalmTree(8,  430);
+  drawPalmTree(380,430);
+  drawPalmTree(762,430);
+  huts.forEach(drawHut);
+  platforms.forEach(drawPlatform);
+  monsters.forEach(drawMonster);
+  if (gameStarted) drawPlayer();
+  drawParticles();
+}
+
+// ── Main loop ─────────────────────────────────────────────────────────────
+function mainLoop() {
+  if (gameRunning) update();
+  draw();
+  requestAnimationFrame(mainLoop);
+}
+
+// ── Game control ──────────────────────────────────────────────────────────
+function startGame() {
+  overlay.style.display='none';
+  lives=3; score=0; level=1; particles=[];
+  buildLevel(level);
+  resetPlayer();
+  updateHUD();
+  gameRunning=true;
+  gameStarted=true;
+}
+
+function endGame() {
+  gameRunning=false;
+  overlay.style.display='flex';
+  overlay.innerHTML=`
+    <h1>💀 GAME OVER</h1>
+    <p>Pontuação Final</p>
+    <p class="score-big">${score}</p>
+    <p>Nível Alcançado: ${level}</p>
+    <button class="btn" onclick="startGame()">▶ JOGAR NOVAMENTE</button>
+  `;
+}
+
+// ── Input ─────────────────────────────────────────────────────────────────
+document.addEventListener('keydown',e=>{
+  keys[e.key]=true;
+  if([' ','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key)) e.preventDefault();
+});
+document.addEventListener('keyup',e=>{ keys[e.key]=false; });
+
+// Build static scene for menu and kick off loop
+buildLevel(1);
+mainLoop();
+</script>
+</body>
+</html>
